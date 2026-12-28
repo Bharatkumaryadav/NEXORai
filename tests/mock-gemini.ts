@@ -11,7 +11,7 @@ const BANK: [string, string, string, string[], string][] = [
 ]
 
 export async function startMock(port = 0, delay = 0) {
-  const state = { seen: [] as { method: string; path: string; key: string; bytes: number; body: any }[], failWith: 0, failTimes: Infinity, reply: '' }
+  const state = { seen: [] as { method: string; path: string; key: string; bytes: number; body: any }[], failWith: 0, failTimes: Infinity, reply: '', file: { mimeType: 'application/pdf', sizeBytes: '1' } as Record<string, unknown> }
   const server = http.createServer(async (req, res) => {
     const chunks: Buffer[] = []
     try {
@@ -29,9 +29,15 @@ export async function startMock(port = 0, delay = 0) {
     const send = (status: number, data: object, headers = {}) =>
       res.writeHead(status, { 'Content-Type': 'application/json', ...headers }).end(JSON.stringify(data))
     const self = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
-    if (path === '/upload/v1beta/files') return send(200, {}, { 'x-goog-upload-url': `${self}/put` })
-    if (path === '/put') return send(200, { file: { name: 'files/abc', uri: `${self}/v1beta/files/abc`, state: 'PROCESSING' } })
-    if (path === '/v1beta/files/abc') return send(200, { name: 'files/abc', uri: `${self}/v1beta/files/abc`, state: 'ACTIVE' })
+    if (path === '/put') res.setHeader('Access-Control-Allow-Origin', '*').setHeader('Access-Control-Allow-Headers', '*')
+    if (req.method === 'OPTIONS') return void res.writeHead(200).end()
+    if (path === '/upload/v1beta/files') {
+      Object.assign(state.file, { mimeType: req.headers['x-goog-upload-header-content-type'], sizeBytes: req.headers['x-goog-upload-header-content-length'] })
+      return send(200, {}, { 'x-goog-upload-url': `${self}/put` })
+    }
+    const file = { name: 'files/abc', uri: `${self}/v1beta/files/abc`, ...state.file }
+    if (path === '/put') return send(200, { file: { ...file, state: 'PROCESSING' } })
+    if (path === '/v1beta/files/abc') return send(200, { ...file, state: 'ACTIVE' })
     if (path === '/v1beta/interactions') {
       if (state.failWith && state.failTimes-- > 0) return send(state.failWith, { error: { code: state.failWith, message: 'mock failure' } })
       await new Promise((r) => setTimeout(r, delay))

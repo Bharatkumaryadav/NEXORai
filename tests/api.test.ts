@@ -1,7 +1,7 @@
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterEach, beforeEach, expect, test } from 'vitest'
-import { createApi } from '../server/app.ts'
+import { nodeApi } from '../server/node.ts'
 import { DailyLimit, HourlyLimit } from '../server/limits.ts'
 import { parseQuiz } from '../server/quiz.ts'
 import { startMock } from './mock-gemini.ts'
@@ -16,7 +16,7 @@ afterEach(() => {
 })
 
 async function site(env: Record<string, string> = {}) {
-  const api = createApi({ GEMINI_API_KEY: 'secret-key', GEMINI_BASE_URL: mock.url, ...env })
+  const api = nodeApi({ GEMINI_API_KEY: 'secret-key', GEMINI_BASE_URL: mock.url, ...env })
   const server = http.createServer((req, res) => void api(req, res))
   open.push(server)
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
@@ -25,20 +25,20 @@ async function site(env: Record<string, string> = {}) {
 const settings = { model: 'gemini-helium', difficulty: 'hard', count: 5, notes: 'Plants make sugar.', files: [] as string[] }
 const quiz = (base: string, body: object = {}, headers = {}) =>
   fetch(`${base}/api/quiz`, { method: 'POST', body: JSON.stringify({ ...settings, ...body }), headers })
-const upload = (base: string, name: string, body: BodyInit, headers = {}) =>
-  fetch(`${base}/api/files`, { method: 'POST', body, headers: { 'X-File-Name': encodeURIComponent(name), ...headers } })
+const upload = (base: string, name: string, size: number) =>
+  fetch(`${base}/api/files`, { method: 'POST', body: JSON.stringify({ name, size }), headers: { Origin: 'https://site.example' } })
 
 test('makes a quiz from an uploaded file and pasted notes', async () => {
   const base = await site()
-  const up = await upload(base, 'Lecture é.pptx', new Uint8Array(3_000_000))
-  const { id } = await up.json()
-  expect(mock.state.seen.find((s) => s.path === '/put')!.bytes).toBe(3_000_000)
-  const res = await quiz(base, { files: [id] })
+  const { url } = await (await upload(base, 'Lecture é.pptx', 3_000_000)).json()
+  const { file } = await (await fetch(url, { method: 'POST', body: new Uint8Array(3_000_000) })).json()
+  const res = await quiz(base, { files: [file.name] })
   const data = await res.json()
   expect(res.status).toBe(200)
   expect(data.questions).toHaveLength(5)
   expect(data.remaining).toBe(4)
-  const sent = mock.state.seen.at(-1)!
+  expect(mock.state.seen.at(-1)).toMatchObject({ method: 'DELETE', path: '/v1beta/files/abc' })
+  const sent = mock.state.seen.find((s) => s.path === '/v1beta/interactions')!
   expect(sent.key).toBe('secret-key')
   expect(sent.body).toMatchObject({ model: 'gemini-helium', store: false })
   expect(sent.body.input[0]).toMatchObject({ type: 'document', mime_type: expect.stringContaining('presentationml') })
@@ -48,35 +48,36 @@ test('makes a quiz from an uploaded file and pasted notes', async () => {
 
 test('never sends the key to visitors', async () => {
   const base = await site()
-  const bodies = [await (await fetch(`${base}/api/config`)).text(), await (await quiz(base)).text()]
+  const bodies = [await (await fetch(`${base}/api/config`)).text(), await (await upload(base, 'a.pdf', 5)).text(), await (await quiz(base)).text()]
   mock.state.failWith = 403
   bodies.push(await (await quiz(base)).text())
   expect(bodies.join()).not.toContain('secret-key')
 })
 
-test('rejects unsupported, empty and oversized files', async () => {
+test('rejects unsupported, empty and oversized files, and accepts exactly 50 MB', async () => {
   const base = await site()
-  expect((await upload(base, 'virus.exe', 'x')).status).toBe(415)
-  expect((await upload(base, 'empty.pdf', '')).status).toBe(411)
-  const status = await new Promise((resolve) => {
-    const req = http.request(`${base}/api/files`, { method: 'POST', headers: { 'X-File-Name': 'big.pdf', 'Content-Length': 50 * 1024 * 1024 + 1 } }, (r) => resolve(r.statusCode))
-    req.on('error', () => {})
-    req.write('x')
-  })
-  expect(status).toBe(413)
+  const max = 50 * 1024 * 1024
+  expect((await upload(base, 'virus.exe', 5)).status).toBe(415)
+  expect((await upload(base, 'empty.pdf', 0)).status).toBe(400)
+  expect((await upload(base, 'big.pdf', max + 1)).status).toBe(413)
   expect(mock.state.seen).toHaveLength(0)
+  expect((await upload(base, 'big.pdf', max)).status).toBe(200)
 })
 
-test('accepts a file of exactly 50 MB', async () => {
+test('checks what was really uploaded, not what the visitor claims', async () => {
   const base = await site()
-  expect((await upload(base, 'big.pdf', new Uint8Array(50 * 1024 * 1024))).status).toBe(200)
+  mock.state.file = { mimeType: 'video/mp4', sizeBytes: '5' }
+  expect((await quiz(base, { files: ['files/abc'] })).status).toBe(415)
+  mock.state.file = { mimeType: 'application/pdf', sizeBytes: String(50 * 1024 * 1024 + 1) }
+  expect((await quiz(base, { files: ['files/abc'] })).status).toBe(413)
+  expect((await quiz(base, { files: ['files/gone'] })).status).toBe(410)
+  expect((await quiz(base, { files: ['files/../models'] })).status).toBe(400)
 })
 
 test('rejects bad settings without calling Gemini', async () => {
   const base = await site()
   for (const bad of [{ model: 'gemini-4-carbon' }, { count: 31 }, { count: 2.5 }, { difficulty: 'x' }, { notes: ' ' }])
     expect((await quiz(base, bad)).status).toBe(400)
-  expect((await quiz(base, { files: ['nope'] })).status).toBe(410)
   expect((await quiz(base, { notes: 'a'.repeat(400_001) })).status).toBe(413)
   expect((await quiz(base, {}, { 'Sec-Fetch-Site': 'cross-site' })).status).toBe(403)
   expect(mock.state.seen).toHaveLength(0)
@@ -97,12 +98,6 @@ test('limits each visitor, and forwarded addresses cannot be faked', async () =>
   expect((await quiz(base, {}, { 'X-Forwarded-For': '1.1.1.1' })).status).toBe(200)
   expect((await quiz(base, {}, { 'X-Forwarded-For': '9.9.9.9, 1.1.1.1' })).status).toBe(429)
   expect((await quiz(base, {}, { 'X-Forwarded-For': '2.2.2.2' })).status).toBe(200)
-})
-
-test('one visitor cannot use another visitor’s file', async () => {
-  const base = await site({ TRUST_PROXY: '1' })
-  const { id } = await (await upload(base, 'a.pdf', 'x', { 'X-Forwarded-For': '1.1.1.1' })).json()
-  expect((await quiz(base, { files: [id] }, { 'X-Forwarded-For': '2.2.2.2' })).status).toBe(410)
 })
 
 test('stops at the daily limit, even for simultaneous requests', async () => {

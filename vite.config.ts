@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
-import { createApi } from './server/app.ts'
+import { nodeApi } from './server/node.ts'
 
 export default defineConfig({
   plugins: [
@@ -10,7 +10,7 @@ export default defineConfig({
       name: 'nexusai-api',
       configureServer(server) {
         if (existsSync('.env')) process.loadEnvFile('.env')
-        const api = createApi()
+        const api = nodeApi()
         server.middlewares.use((req, res, next) => void api(req, res).then((done) => done || next(), next))
       },
     },

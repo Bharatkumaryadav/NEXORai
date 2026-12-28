@@ -196,7 +196,7 @@ export function Maker({ config, files, setFiles, settings, setSettings, error, s
         </div>
         <div>
           <h2>What happens to your notes</h2>
-          <p>NEXUSai sends your notes to Google Gemini to write the quiz and does not keep a copy. Uploaded files are normally deleted from Gemini after about 30 minutes, and after 48 hours at most.</p>
+          <p>NEXUSai sends your notes to Google Gemini to write the quiz and does not keep a copy. Uploaded files are normally deleted from Gemini as soon as your quiz is ready, and after 48 hours at most.</p>
           <p>Please don't upload anything private or confidential. AI can make mistakes, so check important answers against your notes.</p>
         </div>
       </section>

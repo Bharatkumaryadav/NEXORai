@@ -1,10 +1,8 @@
-import { randomUUID } from 'node:crypto'
-import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
   extensionOf, LANGUAGES, MAX_FILES, MAX_QUESTIONS, MAX_TEXT_CHARS, MAX_TOTAL_BYTES, MIN_QUESTIONS, UPLOAD_TYPES,
   type Difficulty, type Model, type SiteConfig,
 } from '../shared/files.ts'
-import { Gemini, GeminiError, type StoredFile } from './gemini.ts'
+import { Gemini, GeminiError } from './gemini.ts'
 import { DailyLimit, HourlyLimit } from './limits.ts'
 import { instruction, parseQuiz } from './quiz.ts'
 
@@ -16,7 +14,8 @@ const MODELS: Model[] = [
   { id: 'gemini-4-carbon', name: 'Gemini Carbon', note: 'Deepest reasoning, slowest' },
 ]
 const DEFAULT_MODELS = 'gemini-helium,gemini-4-hydrogen,gemini-3.5-flash-lite'
-const FILE_LIFETIME = 30 * 60_000
+const FILE_NAME = /^files\/[a-z0-9-]{1,64}$/
+const MAX_BODY = MAX_TEXT_CHARS * 4 + 10_000
 
 class HttpError extends Error {
   status: number
@@ -33,16 +32,11 @@ const positive = (value: string | undefined, fallback: number) => {
   return value && Number.isInteger(n) && n >= 0 ? n : fallback
 }
 
-async function readJson(req: IncomingMessage, max: number): Promise<any> {
-  const chunks: Buffer[] = []
-  let size = 0
-  for await (const chunk of req) {
-    size += chunk.length
-    if (size > max) throw new HttpError(413, 'That is too much text. Shorten the notes and try again.')
-    chunks.push(chunk)
-  }
+async function readJson(req: Request): Promise<any> {
+  const text = await req.text()
+  if (text.length > MAX_BODY) throw new HttpError(413, 'That is too much text. Shorten the notes and try again.')
   try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    return JSON.parse(text)
   } catch {
     throw new HttpError(400, 'The request was not valid.')
   }
@@ -77,26 +71,6 @@ export function createApi(env: Record<string, string | undefined> = process.env)
   const quizzes = new HourlyLimit(perHour)
   const uploads = new HourlyLimit(perHour * MAX_FILES)
   const daily = new DailyLimit(positive(env.QUIZZES_PER_DAY, 100))
-  const files = new Map<string, StoredFile & { size: number; owner: string; expires: number }>()
-
-  const sweep = setInterval(() => {
-    quizzes.sweep()
-    uploads.sweep()
-    for (const [id, f] of files) {
-      if (f.expires > Date.now()) continue
-      files.delete(id)
-      // Google also deletes every upload itself after 48 hours.
-      gemini?.remove(f.name).catch((e) => console.error('Could not delete a file from Gemini:', e.message))
-    }
-  }, 60_000)
-  sweep.unref()
-
-  // Behind a host's proxy the last X-Forwarded-For entry is the one the proxy added itself.
-  const visitor = (req: IncomingMessage) =>
-    (env.TRUST_PROXY === '1' && String(req.headers['x-forwarded-for'] ?? '').split(',').pop()?.trim()) ||
-    req.socket.remoteAddress ||
-    'unknown'
-
   const remaining = (ip: string) => Math.min(quizzes.remaining(ip), daily.remaining())
 
   function assertOpen(ip: string) {
@@ -106,29 +80,21 @@ export function createApi(env: Record<string, string | undefined> = process.env)
     return gemini
   }
 
-  async function upload(req: IncomingMessage) {
-    const ip = visitor(req)
+  /** Checks a file's name and size, then hands the browser a one-time address to send it to. */
+  async function upload(req: Request, ip: string) {
     const client = assertOpen(ip)
-    let name = ''
-    try {
-      name = decodeURIComponent(String(req.headers['x-file-name'] ?? ''))
-    } catch {}
-    const mime = UPLOAD_TYPES[extensionOf(name)]
+    const { name, size } = (await readJson(req)) ?? {}
+    const mime = UPLOAD_TYPES[extensionOf(String(name ?? ''))]
     if (!mime) throw new HttpError(415, 'That file type is not supported.')
-    const size = Number(req.headers['content-length'])
-    if (!Number.isInteger(size) || size <= 0) throw new HttpError(411, 'That file is empty.')
+    if (!Number.isInteger(size) || size <= 0) throw new HttpError(400, 'That file is empty.')
     if (size > MAX_TOTAL_BYTES) throw new HttpError(413, 'Files can be up to 50 MB in total.')
     if (!uploads.take(ip)) throw new HttpError(429, 'Too many uploads. Try again a little later.')
-    const stored = await client.upload(req, size, mime)
-    const id = randomUUID()
-    files.set(id, { ...stored, size, owner: ip, expires: Date.now() + FILE_LIFETIME })
-    return { id }
+    return { url: await client.startUpload(size, mime, req.headers.get('origin') ?? '') }
   }
 
-  async function quiz(req: IncomingMessage) {
-    const ip = visitor(req)
+  async function quiz(req: Request, ip: string) {
     const client = assertOpen(ip)
-    const body = await readJson(req, MAX_TEXT_CHARS * 4 + 10_000)
+    const body = await readJson(req)
     const { model, difficulty, count, language = '' } = body ?? {}
     const chosenLanguage = LANGUAGES.find(([code]) => code === language)
     const notes = typeof body?.notes === 'string' ? body.notes.trim() : ''
@@ -143,9 +109,10 @@ export function createApi(env: Record<string, string | undefined> = process.env)
     if (ids.length > MAX_FILES) throw new HttpError(400, `Add up to ${MAX_FILES} files.`)
     if (!ids.length && !notes) throw new HttpError(400, 'Add a file or paste some notes first.')
 
-    const chosen = ids.map((id) => {
-      const f = files.get(String(id))
-      if (!f || f.owner !== ip || f.expires < Date.now()) throw new HttpError(410, 'Your files have expired. Please try again.', 'expired')
+    if (!ids.every((id) => typeof id === 'string' && FILE_NAME.test(id))) throw new HttpError(400, 'The request was not valid.')
+    const chosen = (await Promise.all((ids as string[]).map((id) => client.file(id)))).map((f) => {
+      if (!f) throw new HttpError(410, 'Your files have expired. Please try again.', 'expired')
+      if (!Object.values(UPLOAD_TYPES).includes(f.mime)) throw new HttpError(415, 'That file type is not supported.')
       return f
     })
     if (chosen.reduce((sum, f) => sum + f.size, 0) > MAX_TOTAL_BYTES) throw new HttpError(413, 'Files can be up to 50 MB in total.')
@@ -168,39 +135,30 @@ export function createApi(env: Record<string, string | undefined> = process.env)
     }
     const result = parseQuiz(raw, count)
     if (!result) throw new HttpError(502, 'Gemini could not make questions from these notes. Try adding more detail or another model.')
+    // The notes are no longer needed. Google also deletes every upload itself after 48 hours.
+    const removed = await Promise.allSettled(chosen.map((f) => client.remove(f.name)))
+    if (removed.some((x) => x.status === 'rejected')) console.error('Could not delete a file from Gemini.')
     return { ...result, remaining: remaining(ip) }
   }
 
-  /** Handles /api/* and returns false for anything else. */
-  return async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
-    const path = (req.url ?? '').split('?')[0]
-    if (!path?.startsWith('/api/')) return false
-    const send = (status: number, data: object) => {
-      if (res.headersSent || res.destroyed) return
-      const unread = !req.complete
-      res.writeHead(status, {
-        'Content-Type': 'application/json; charset=utf-8',
-        'Cache-Control': 'no-store',
-        'X-Content-Type-Options': 'nosniff',
-        ...(unread ? { Connection: 'close' } : {}),
-      })
-      res.end(JSON.stringify(data))
-      if (unread) req.resume()
-    }
+  /** Answers one /api request. `ip` identifies the visitor for the usage limits. */
+  return async function handle(req: Request, ip: string): Promise<Response> {
+    const send = (status: number, data: object) =>
+      Response.json(data, { status, headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } })
     try {
       // Browsers label cross-site calls, so other sites cannot spend this key through their visitors.
-      if (req.headers['sec-fetch-site'] === 'cross-site') throw new HttpError(403, 'Not allowed.')
-      const route = `${req.method} ${path}`
+      if (req.headers.get('sec-fetch-site') === 'cross-site') throw new HttpError(403, 'Not allowed.')
+      const route = `${req.method} ${new URL(req.url).pathname}`
       if (route === 'GET /api/config') {
-        const config: SiteConfig = { ready: !!gemini, models, remaining: remaining(visitor(req)), perHour }
-        send(200, config)
-      } else if (route === 'POST /api/files') send(200, await upload(req))
-      else if (route === 'POST /api/quiz') send(200, await quiz(req))
-      else throw new HttpError(404, 'Not found.')
+        const config: SiteConfig = { ready: !!gemini, models, remaining: remaining(ip), perHour }
+        return send(200, config)
+      }
+      if (route === 'POST /api/files') return send(200, await upload(req, ip))
+      if (route === 'POST /api/quiz') return send(200, await quiz(req, ip))
+      throw new HttpError(404, 'Not found.')
     } catch (err) {
       const e = friendly(err)
-      send(e.status, { error: e.message, code: e.code })
+      return send(e.status, { error: e.message, code: e.code })
     }
-    return true
   }
 }

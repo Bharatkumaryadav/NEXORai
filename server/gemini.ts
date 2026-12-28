@@ -1,12 +1,10 @@
-import http from 'node:http'
-import https from 'node:https'
-import type { Readable } from 'node:stream'
 import { QUIZ_SCHEMA, SYSTEM } from './quiz.ts'
 
 export interface StoredFile {
   name: string // "files/abc"
   uri: string
   mime: string
+  size: number
 }
 
 export class GeminiError extends Error {
@@ -39,11 +37,16 @@ export class Gemini {
     return { 'x-goog-api-key': this.key, 'Content-Type': 'application/json', ...extra }
   }
 
-  /** Streams a file straight through to the Gemini Files API without holding it in memory. */
-  async upload(body: Readable, size: number, mime: string): Promise<StoredFile> {
-    const start = await fetch(`${this.base}/upload/v1beta/files`, {
+  /**
+   * Opens a one-time upload address for a single file of exactly this size and type.
+   * The browser sends the file there itself: the address does not contain the key, and
+   * large files never pass through this server (hosts such as Vercel cap request sizes).
+   */
+  async startUpload(size: number, mime: string, origin: string): Promise<string> {
+    const res = await fetch(`${this.base}/upload/v1beta/files`, {
       method: 'POST',
       headers: this.headers({
+        ...(origin ? { Origin: origin } : {}),
         'X-Goog-Upload-Protocol': 'resumable',
         'X-Goog-Upload-Command': 'start',
         'X-Goog-Upload-Header-Content-Length': String(size),
@@ -52,45 +55,24 @@ export class Gemini {
       body: JSON.stringify({ file: { display_name: 'notes' } }),
       signal: AbortSignal.timeout(30_000),
     })
-    if (!start.ok) await fail(start)
-    const target = start.headers.get('x-goog-upload-url')
-    if (!target) throw new GeminiError(502, 'Gemini did not return an upload address')
+    if (!res.ok) await fail(res)
+    const url = res.headers.get('x-goog-upload-url')
+    if (!url) throw new GeminiError(502, 'Gemini did not return an upload address')
+    return url
+  }
 
-    const { status, text } = await new Promise<{ status: number; text: string }>((resolve, reject) => {
-      const send = target.startsWith('https:') ? https.request : http.request
-      const req = send(
-        target,
-        {
-          method: 'POST',
-          headers: { 'Content-Length': size, 'X-Goog-Upload-Offset': '0', 'X-Goog-Upload-Command': 'upload, finalize' },
-          timeout: 120_000,
-        },
-        (res) => {
-          let text = ''
-          res.setEncoding('utf8')
-          res.on('data', (c) => (text += c))
-          res.on('end', () => resolve({ status: res.statusCode ?? 502, text }))
-          res.on('error', reject)
-        },
-      )
-      req.on('timeout', () => req.destroy(new Error('Upload to Gemini timed out')))
-      req.on('error', reject)
-      const stop = () => req.destroy(new Error('Visitor cancelled the upload'))
-      body.on('aborted', stop)
-      body.on('error', stop)
-      body.pipe(req)
-    })
-    if (status !== 200) throw new GeminiError(status, text.slice(0, 300))
-    let file = JSON.parse(text).file
-
-    for (let i = 0; file.state === 'PROCESSING' && i < 30; i++) {
-      await new Promise((r) => setTimeout(r, 1000))
-      const res = await fetch(`${this.base}/v1beta/${file.name}`, { headers: this.headers(), signal: AbortSignal.timeout(15_000) })
+  /** Looks up an uploaded file, waiting until Gemini has finished processing it. Null when it no longer exists. */
+  async file(name: string): Promise<StoredFile | null> {
+    for (let i = 0; i < 30; i++) {
+      const res = await fetch(`${this.base}/v1beta/${name}`, { headers: this.headers(), signal: AbortSignal.timeout(15_000) })
+      if (res.status === 403 || res.status === 404) return null
       if (!res.ok) await fail(res)
-      file = await res.json()
+      const file: any = await res.json()
+      if (file.state === 'ACTIVE') return { name: file.name, uri: file.uri, mime: file.mimeType, size: Number(file.sizeBytes) }
+      if (file.state === 'FAILED') break
+      await new Promise((r) => setTimeout(r, 1000))
     }
-    if (file.state === 'FAILED' || file.state === 'PROCESSING') throw new GeminiError(400, 'Gemini could not process the file')
-    return { name: file.name, uri: file.uri, mime }
+    throw new GeminiError(400, 'Gemini could not process the file')
   }
 
   async remove(name: string) {

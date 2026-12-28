@@ -103,6 +103,7 @@ export function App() {
         binaries.forEach((f) => uploaded.current.delete(f))
         return send()
       })
+      binaries.forEach((f) => uploaded.current.delete(f)) // the server deletes them once the quiz is made
       setConfig((c) => c && { ...c, remaining: result.remaining })
       setQuiz(result)
       setAnswers([])

@@ -12,13 +12,20 @@ Turns notes into a multiple-choice quiz using Google Gemini, with a 3D knowledge
 
 ## Put it online
 
-Use a host that runs a Node server (22.18 or newer), such as Render, Railway or Fly.io.
-Static hosts will not work, and hosts with small request limits (for example Vercel functions) cannot accept 50 MB files.
+### Vercel
+
+1. Import the GitHub repository. `vercel.json` already holds the build settings.
+2. In Settings > Environment Variables, add `GEMINI_API_KEY`, then redeploy. Without this the site cannot make quizzes.
+3. Share the main address from the project's Domains list. Links with random letters in them belong to a single deployment and may ask visitors to sign in to Vercel.
+
+Vercel can run several copies of the server, and each keeps its own count, so the quiz limits are approximate there.
+
+### Render, Railway or another Node host
 
 - Build command: `npm install --include=dev && npm run build`
 - Start command: `npm start`
-- Environment variables: `GEMINI_API_KEY`, `TRUST_PROXY=1`, and any limits from `.env.example`
-- Run one instance. Usage limits and upload records are kept in memory, so they reset on restart and are not shared between instances.
+- Environment variables: `GEMINI_API_KEY` and `TRUST_PROXY=1`
+- Run one instance. Usage limits are kept in memory and reset on restart. `render.yaml` sets this up for Render.
 
 Before you share the link:
 
@@ -27,7 +34,8 @@ Before you share the link:
 
 ## Where things are
 
-- `server/` keeps the key, streams uploads to Gemini, enforces limits, and checks the questions
+- `server/` keeps the key, opens one-time upload addresses, enforces limits, and checks the questions
+- `api/index.ts` runs the same server code on Vercel
 - `shared/files.ts` file types, size limits and question counts
 - `src/scene.ts` the 3D network
 - `src/` the rest of the interface

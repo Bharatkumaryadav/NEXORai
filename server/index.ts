@@ -2,13 +2,13 @@ import { createReadStream, existsSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import http from 'node:http'
 import path from 'node:path'
-import { createApi } from './app.ts'
+import { nodeApi } from './node.ts'
 
 if (existsSync('.env')) process.loadEnvFile('.env')
 
 const root = path.resolve(import.meta.dirname, '../dist')
 const port = Number(process.env.PORT) || 3000
-const api = createApi()
+const api = nodeApi()
 const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.png': 'image/png', '.ico': 'image/x-icon',
@@ -17,7 +17,7 @@ const SECURITY = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'same-origin',
   'Content-Security-Policy':
-    "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+    "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https://generativelanguage.googleapis.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
 }
 
 const server = http.createServer(async (req, res) => {
@@ -42,7 +42,6 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'HEAD') return void res.end()
   createReadStream(file).pipe(res)
 })
-server.requestTimeout = 600_000 // slow connections uploading 50 MB
 server.listen(port, () => {
   console.log(`NEXUSai is running at http://localhost:${port}`)
   if (!process.env.GEMINI_API_KEY) console.warn('GEMINI_API_KEY is not set, so quizzes cannot be generated yet.')

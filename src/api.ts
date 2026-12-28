@@ -21,23 +21,34 @@ const online = (e: unknown) => {
 
 export const getConfig = (): Promise<SiteConfig> => fetch('/api/config').catch(online).then(read)
 
-/** XMLHttpRequest because fetch cannot report upload progress. */
-export function uploadFile(file: File, signal: AbortSignal, onProgress: (sent: number) => void): Promise<string> {
+/**
+ * Gets a one-time address from the server, then sends the file straight to Gemini.
+ * XMLHttpRequest because fetch cannot report upload progress. Resolves to Gemini's name for the file.
+ */
+export async function uploadFile(file: File, signal: AbortSignal, onProgress: (sent: number) => void): Promise<string> {
+  const { url } = await fetch('/api/files', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: file.name, size: file.size }),
+    signal,
+  })
+    .catch(online)
+    .then(read)
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
-    xhr.open('POST', '/api/files')
-    xhr.setRequestHeader('X-File-Name', encodeURIComponent(file.name))
-    xhr.setRequestHeader('Content-Type', 'application/octet-stream')
+    xhr.open('POST', url)
+    xhr.setRequestHeader('X-Goog-Upload-Offset', '0')
+    xhr.setRequestHeader('X-Goog-Upload-Command', 'upload, finalize')
     xhr.upload.onprogress = (e) => onProgress(e.loaded)
-    xhr.onerror = () => reject(new ApiError(OFFLINE))
+    const failed = () => reject(new ApiError(`${file.name} could not be uploaded. Check your connection and try again.`))
+    xhr.onerror = failed
     xhr.onabort = () => reject(new DOMException('Cancelled', 'AbortError'))
     xhr.onload = () => {
-      let data: any = null
       try {
-        data = JSON.parse(xhr.responseText)
-      } catch {}
-      if (xhr.status === 200 && data?.id) resolve(data.id)
-      else reject(new ApiError(data?.error ?? OFFLINE, data?.code))
+        resolve(JSON.parse(xhr.responseText).file.name)
+      } catch {
+        failed()
+      }
     }
     signal.addEventListener('abort', () => xhr.abort())
     xhr.send(file)

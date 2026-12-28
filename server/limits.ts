@@ -21,14 +21,12 @@ export class HourlyLimit {
   take(key: string) {
     const list = this.recent(key)
     if (list.length >= this.max) return false
+    if (this.hits.size > 1000) for (const k of this.hits.keys()) this.recent(k)
     this.hits.set(key, [...list, this.now()])
     return true
   }
   refund(key: string) {
     this.hits.get(key)?.pop()
-  }
-  sweep() {
-    for (const key of this.hits.keys()) this.recent(key)
   }
 }
 
