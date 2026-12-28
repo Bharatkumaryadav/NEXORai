@@ -31,3 +31,4 @@ Before you share the link:
 - `shared/files.ts` file types, size limits and question counts
 - `src/scene.ts` the 3D network
 - `src/` the rest of the interface
+# NEXORai
