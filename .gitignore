@@ -4,3 +4,20 @@ dist
 .env.*
 !.env.example
 .DS_Store
+
+# Dependencies
+node_modules/
+
+# Build files
+dist/
+
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Vercel
+.vercel/
+
+# macOS
+.DS_Store
