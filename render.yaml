@@ -1,0 +1,20 @@
+# Render reads this file to set up the site: New > Blueprint, then choose this repository.
+services:
+  - type: web
+    name: nexusai
+    runtime: node
+    plan: free
+    buildCommand: npm install --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /
+    envVars:
+      - key: GEMINI_API_KEY
+        sync: false # Render asks for this. Never write the key here.
+      - key: TRUST_PROXY
+        value: "1"
+      - key: QUIZZES_PER_HOUR
+        value: "5"
+      - key: QUIZZES_PER_DAY
+        value: "50"
+      - key: NODE_VERSION
+        value: "24"
