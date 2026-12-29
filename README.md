@@ -5,7 +5,7 @@ Turns notes into a multiple-choice quiz using Google Gemini, with a 3D knowledge
 ## Run it on your computer
 
 1. `npm install`
-2. Copy `.env.example` to `.env` and paste your key from https://aistudio.google.com/apikey after `GEMINI_API_KEY=`
+2. Create a file named `.env` containing `GEMINI_API_KEY=` followed by your key from https://aistudio.google.com/apikey. Optional settings: `GEMINI_MODELS`, `QUIZZES_PER_HOUR` and `QUIZZES_PER_DAY`
 3. `npm run dev`, then open http://localhost:5173
 
 `npm run dev:mock` runs the site with sample questions and no key. `npm test` runs the server tests.
